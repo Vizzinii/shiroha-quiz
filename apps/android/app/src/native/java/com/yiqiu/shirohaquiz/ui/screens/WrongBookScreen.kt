@@ -97,6 +97,8 @@ private enum class WrongBookReviewCountMode(val label: String) {
 
 private const val WRONG_BOOK_PAGE_SCOPE_ALL = "all"
 private const val WRONG_BOOK_PAGE_SCOPE_BANK_PREFIX = "bank:"
+/** 错题次数达到该值时在列表卡片上高亮，提示优先复习。 */
+private const val WRONG_COUNT_HIGHLIGHT_THRESHOLD = 3
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -119,9 +121,10 @@ fun WrongBookScreen(
         mutableStateOf(
             if (rememberWrongBookState) {
                 WrongBookFilter.entries.firstOrNull { it.name == QuizRepository.rememberedWrongBookFilter }
-                    ?: WrongBookFilter.NOT_MASTERED
+                    ?: WrongBookFilter.ALL
             } else {
-                WrongBookFilter.NOT_MASTERED
+                // 错题本永久保留：默认展示全部错题，不再默认只看未掌握。
+                WrongBookFilter.ALL
             }
         )
     }
@@ -209,7 +212,7 @@ fun WrongBookScreen(
             .sortBy(sort)
     }
     val reviewCandidates = filteredEntries.filter {
-        it.status != WrongStatus.MASTERED.label && !QuizRepository.isQuestionSlashed(it.bankId, it.question)
+        !QuizRepository.isQuestionSlashed(it.bankId, it.question)
     }
     val selectedReviewCount = if (advancedReviewSettingsEnabled) {
         resolveWrongBookReviewCount(
@@ -661,7 +664,7 @@ fun WrongBookScreen(
                     NoticeCard(
                         text = when {
                             advancedReviewSettingsEnabled && selectedTypes.none { it in availableTypes } -> "请至少选择一种有错题的题型。"
-                            filter == WrongBookFilter.MASTERED -> "已掌握题不会进入手动复习。需要复习时可先标为未掌握。"
+                            filter == WrongBookFilter.MASTERED -> "当前没有已掌握的错题。手动标记掌握后会出现在这里。"
                             else -> "当前筛选下没有需要复习的错题。"
                         }
                     )
@@ -892,6 +895,11 @@ private fun WrongQuestionPreview(entry: WrongQuestionEntry) {
     GlassCard {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             StatusChip(displayWrongStatus(entry.status), selected = entry.status != WrongStatus.MASTERED.label)
+            // 错题次数前置展示：错得越多越醒目（≥3 次高亮），方便一眼判断重点复习对象。
+            StatusChip(
+                "错 ${entry.wrongCount} 次",
+                selected = entry.wrongCount >= WRONG_COUNT_HIGHLIGHT_THRESHOLD
+            )
             StatusChip(typeLabel(entry.question.type))
             StatusChip(entry.bankName)
         }
@@ -936,7 +944,7 @@ private fun WrongQuestionPreview(entry: WrongQuestionEntry) {
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "错 ${entry.wrongCount} 次 · 对 ${entry.rightCount} 次 · 最近错误 ${formatTimestamp(entry.lastWrongAt)}",
+            text = "对 ${entry.rightCount} 次 · 最近错误 ${formatTimestamp(entry.lastWrongAt)}",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -1027,10 +1035,8 @@ private fun resolveWrongBookReviewCount(
 }
 
 private fun isWrongEntryDueForPageReview(entry: WrongQuestionEntry, now: Long): Boolean {
-    val dueAt = entry.nextReviewAt ?: when (entry.status) {
-        WrongStatus.MASTERED.label -> return false
-        else -> startOfPageDay(now)
-    }
+    // 错题本永久保留：已掌握状态不再阻止复习排期。
+    val dueAt = entry.nextReviewAt ?: startOfPageDay(now)
     return dueAt <= now
 }
 

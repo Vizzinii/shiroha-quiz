@@ -237,6 +237,9 @@ object QuizRepository {
     private const val KEY_PHONE_INK_ANNOTATIONS_ENABLED = "phone_ink_annotations_enabled"
     private const val KEY_QUESTION_ID_INTEGRITY_MIGRATION_VERSION = "question_id_integrity_migration_version"
     private const val QUESTION_ID_INTEGRITY_MIGRATION_VERSION = 1
+    // 错题本永久保留改造：把历史版本里因「连续答对 2 次」被自动判为已掌握的错题恢复为未掌握。
+    private const val KEY_WRONG_BOOK_KEEP_ALL_MIGRATION_VERSION = "wrong_book_keep_all_migration_version"
+    private const val WRONG_BOOK_KEEP_ALL_MIGRATION_VERSION = 1
     private const val KEY_QUESTION_FONT_SIZE_MODE = "question_font_size_mode"
     private const val KEY_OPTION_FONT_SIZE_MODE = "option_font_size_mode"
     private const val KEY_COMPACT_OPTIONS_ENABLED = "compact_options_enabled"
@@ -323,7 +326,7 @@ object QuizRepository {
         private set
     var rememberedWrongBookScopeKey by mutableStateOf("all")
         private set
-    var rememberedWrongBookFilter by mutableStateOf("NOT_MASTERED")
+    var rememberedWrongBookFilter by mutableStateOf("ALL")
         private set
     var rememberedWrongBookSort by mutableStateOf("RECENT_WRONG")
         private set
@@ -636,7 +639,14 @@ object QuizRepository {
         aiTimeoutSeconds = prefs.getInt(KEY_AI_TIMEOUT_SECONDS, 60).coerceIn(15, 180)
         aiRefactorMaxChars = prefs.getInt(KEY_AI_REFACTOR_MAX_CHARS, 30000).coerceIn(5000, 80000)
 
-        wrongBook.addAll(migratedWrongBook.map(::sanitizeWrongEntry))
+        val needsWrongBookKeepAllMigration =
+            prefs.getInt(KEY_WRONG_BOOK_KEEP_ALL_MIGRATION_VERSION, 0) < WRONG_BOOK_KEEP_ALL_MIGRATION_VERSION
+        val keptWrongBook = if (needsWrongBookKeepAllMigration) {
+            migratedWrongBook.map(::releaseAutoMasteredWrongEntry)
+        } else {
+            migratedWrongBook
+        }
+        wrongBook.addAll(keptWrongBook.map(::sanitizeWrongEntry))
         slashedQuestions.addAll(sanitizeSlashedEntries(migratedSlashedQuestions, sanitizedRestoredBanks))
         favoriteQuestions.addAll(sanitizeFavoriteEntries(migratedFavoriteQuestions))
         practiceSequentialProgress.putAll(sanitizeSequentialProgress(restoredSequentialProgress, sanitizedRestoredBanks))
@@ -649,12 +659,36 @@ object QuizRepository {
                 migratedFavoriteQuestions != restoredFavoriteQuestions ||
                 migratedStudyRecords != restoredStudyRecords
             )
-        if (sanitizedRestoredBanks != restoredBanks || questionIdIntegrityChanged) persist()
+        if (sanitizedRestoredBanks != restoredBanks || questionIdIntegrityChanged ||
+            (needsWrongBookKeepAllMigration && keptWrongBook != migratedWrongBook)
+        ) {
+            persist()
+        }
         if (needsQuestionIdIntegrityMigration) {
             prefs.edit()
                 .putInt(KEY_QUESTION_ID_INTEGRITY_MIGRATION_VERSION, QUESTION_ID_INTEGRITY_MIGRATION_VERSION)
                 .apply()
         }
+        if (needsWrongBookKeepAllMigration) {
+            prefs.edit()
+                .putInt(KEY_WRONG_BOOK_KEEP_ALL_MIGRATION_VERSION, WRONG_BOOK_KEEP_ALL_MIGRATION_VERSION)
+                .apply()
+        }
+    }
+
+    /**
+     * 历史版本里「连续答对 2 次」会把错题自动置为已掌握，从而从错题本里消失。
+     * 该版本改为永久保留，这里把这类条目一次性恢复成未掌握，让旧数据重新可复习。
+     */
+    private fun releaseAutoMasteredWrongEntry(entry: WrongQuestionEntry): WrongQuestionEntry {
+        if (entry.status != WrongStatus.MASTERED.label) return entry
+        return entry.copy(
+            status = WrongStatus.NOT_MASTERED.label,
+            reviewRightCount = 0,
+            streakCorrectCount = 0,
+            reviewLevel = 0,
+            nextReviewAt = null
+        )
     }
 
     fun importBank(
@@ -1489,7 +1523,7 @@ object QuizRepository {
 
     fun startWrongBookPractice(
         entries: List<WrongQuestionEntry> = reviewDueWrongEntries(),
-        includeMastered: Boolean = false,
+        includeMastered: Boolean = true,
         sourceLabel: String = "错题本"
     ): Boolean {
         val selectedEntries = entries
@@ -1796,8 +1830,8 @@ object QuizRepository {
     fun currentWrongBookScopeLabel(): String = "全部题库"
 
     fun reviewDueWrongEntries(): List<WrongQuestionEntry> {
+        // 错题本永久保留：不再按掌握状态过滤，所有错题都可被无限次复习。
         return wrongBookEntriesForCurrentScope()
-            .filter { it.status != WrongStatus.MASTERED.label }
             .filterNot { isQuestionSlashed(it.bankId, it.question) }
     }
 
@@ -1912,6 +1946,28 @@ object QuizRepository {
         val question = currentPracticeQuestion() ?: return false
         val bank = bankForPracticeQuestion(question) ?: return false
         return isQuestionFavorited(bank.id, question)
+    }
+
+    /**
+     * 当前练习题在错题本中的累计错误次数；不在错题本中返回 0。
+     * 用于练习界面直接提示「这题错过几次」，便于针对性重复刷题。
+     */
+    fun currentPracticeQuestionWrongCount(): Int {
+        val question = currentPracticeQuestion() ?: return 0
+        val bank = bankForPracticeQuestion(question) ?: return 0
+        return wrongCountFor(bank.id, question)
+    }
+
+    /** 指定题目在错题本中的累计错误次数；未收录时返回 0。 */
+    fun wrongCountFor(bankId: String, question: Question): Int {
+        val index = wrongBook.indexOfFirst { it.bankId == bankId && it.question.id == question.id }
+        return if (index >= 0) wrongBook[index].wrongCount else 0
+    }
+
+    /** 当前考核/考试题在错题本中的累计错误次数；不在错题本中返回 0。 */
+    fun examQuestionWrongCount(question: Question): Int {
+        val bank = bankForExamQuestion(question) ?: return 0
+        return wrongCountFor(bank.id, question)
     }
 
     fun toggleCurrentPracticeFavorite(context: Context): Boolean {
@@ -5496,8 +5552,11 @@ object QuizRepository {
         )
     }
 
+    @Suppress("UNUSED_PARAMETER")
     private fun isWrongEntryMastered(reviewRightCount: Int, streakCorrectCount: Int): Boolean {
-        return streakCorrectCount >= 2
+        // 错题永不因「连续答对」被自动判为已掌握：错过的题必须一直留在错题本里，
+        // 只有用户手动删除或手动标记掌握才会离开复习队列。
+        return false
     }
 
     private fun clampGroupSequentialProgress(groupName: String) {
@@ -5643,10 +5702,8 @@ object QuizRepository {
     }
 
     private fun isWrongEntryDueForSmartReview(entry: WrongQuestionEntry, now: Long): Boolean {
-        val dueAt = entry.nextReviewAt ?: when (entry.status) {
-            WrongStatus.MASTERED.label -> return false
-            else -> startOfDay(now)
-        }
+        // 错题本只增不自动减：已掌握状态不再阻止当天复习，统一按 nextReviewAt 排期。
+        val dueAt = entry.nextReviewAt ?: startOfDay(now)
         return dueAt <= now
     }
 

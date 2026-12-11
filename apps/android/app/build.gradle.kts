@@ -1,4 +1,4 @@
-﻿import java.util.Properties
+import java.util.Properties
 
 plugins {
     id("com.android.application")
@@ -36,13 +36,14 @@ android {
             dimension = "variant"
             testInstrumentationRunner = "com.yiqiu.shirohaquiz.state.QuizRepositoryCloudRestoreSafetyInstrumentation"
             applicationId = "com.reqir.shirohaquiz"
-            versionCode = if (latexComparison != null) 222 else 221
+            // 本地自定义构建：错题本永久保留 + 收藏夹题型筛选 + 错题次数提示，版本号递增以便覆盖安装。
+            versionCode = if (latexComparison != null) 222 else 231
             buildConfigField("boolean", "MATH_RENDERING_ENABLED", (latexSource != "lite").toString())
             buildConfigField("boolean", "LATEX_COMPARISON_ENABLED", (latexComparison != null).toString())
             versionName = when {
                 latexComparison != null -> "0.9.19-$latexComparison-test-builtin"
-                noRatex -> "0.9.19-lite"
-                else -> "0.9.19"
+                noRatex -> "0.9.19-lite-vizzini"
+                else -> "0.9.19-vizzini"
             }
             if (latexComparison != null) {
                 applicationIdSuffix = ".$latexComparison.test"

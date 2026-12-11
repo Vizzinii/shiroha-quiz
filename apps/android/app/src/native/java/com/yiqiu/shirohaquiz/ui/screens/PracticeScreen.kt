@@ -136,6 +136,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
+/** 错误次数达到该值时在题头高亮，提示这是需要重点重复的题。 */
+private const val WRONG_COUNT_HIGHLIGHT_THRESHOLD = 3
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PracticeScreen(
@@ -618,6 +621,8 @@ fun PracticeScreen(
             displayOptions.associate { option -> option.originalKey.trim().uppercase() to option.displayKey }
         }
         val isCurrentQuestionFavorited = QuizRepository.isCurrentPracticeQuestionFavorited()
+        // 当前题在错题本中的累计错误次数：>0 时在题头显示，方便针对性重复刷。
+        val currentQuestionWrongCount = QuizRepository.currentPracticeQuestionWrongCount()
         val batchDraftAnsweredCount = QuizRepository.practiceDraftAnsweredCount()
         var showBatchSubmitConfirm by rememberSaveable(practiceQuestions.size, QuizRepository.practiceBatchSubmitted, batchGroupStart) { mutableStateOf(false) }
         var batchMissingAnswerAiRunning by rememberSaveable(practiceQuestions.size, QuizRepository.practiceBatchSubmitted, batchGroupStart) { mutableStateOf(false) }
@@ -1189,6 +1194,12 @@ fun PracticeScreen(
                         selected = true
                     )
                     CompactPracticeChip(typeLabel(question.type))
+                    if (currentQuestionWrongCount > 0) {
+                        CompactPracticeChip(
+                            "错 $currentQuestionWrongCount 次",
+                            selected = currentQuestionWrongCount >= WRONG_COUNT_HIGHLIGHT_THRESHOLD
+                        )
+                    }
                     if (isReciteMode) CompactPracticeChip("背题模式", selected = true)
                     if (isBatchSubmitted && batchReviewWrongOnly) CompactPracticeChip("只看错题", selected = true)
                 }

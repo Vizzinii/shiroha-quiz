@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -45,6 +46,7 @@ import com.yiqiu.shirohaquiz.R
 import com.yiqiu.shirohaquiz.importer.model.QuestionType
 import com.yiqiu.shirohaquiz.state.DEFAULT_BANK_GROUP_NAME
 import com.yiqiu.shirohaquiz.state.FavoriteQuestionEntry
+import com.yiqiu.shirohaquiz.state.FavoriteQuestionFilter
 import com.yiqiu.shirohaquiz.state.QuizBank
 import com.yiqiu.shirohaquiz.state.QuizRepository
 import com.yiqiu.shirohaquiz.ui.components.ActionPillButton
@@ -78,6 +80,9 @@ fun FavoriteScreen(
     val favorites = QuizRepository.favoriteQuestions.toList()
     var selectedScopeKey by rememberSaveable { mutableStateOf(FAVORITE_SCOPE_ALL) }
     var showScopeDialog by remember { mutableStateOf(false) }
+    var selectedTypeNames by rememberSaveable {
+        mutableStateOf(QuestionType.entries.map { it.name })
+    }
 
     val selectedBankId = selectedScopeKey
         .takeIf { it.startsWith(FAVORITE_SCOPE_BANK_PREFIX) }
@@ -88,9 +93,32 @@ fun FavoriteScreen(
     } else {
         FAVORITE_SCOPE_ALL
     }
-    val visibleFavorites = selectedBank?.let { bank ->
+    val scopedFavorites = selectedBank?.let { bank ->
         favorites.filter { it.bankId == bank.id }
     } ?: favorites
+
+    val selectedTypes = remember(selectedTypeNames) {
+        selectedTypeNames.mapNotNull { name -> QuestionType.entries.firstOrNull { it.name == name } }.toSet()
+    }
+    // 仅展示当前范围内真实存在的题型，避免出现永远为 0 的筛选项。
+    val availableTypes = remember(scopedFavorites) {
+        FavoriteQuestionFilter.availableTypes(scopedFavorites)
+    }
+    val typeCounts = remember(scopedFavorites) {
+        FavoriteQuestionFilter.countByType(scopedFavorites)
+    }
+    val visibleFavorites = remember(scopedFavorites, selectedTypes) {
+        FavoriteQuestionFilter.filterByTypes(scopedFavorites, selectedTypes)
+    }
+    val allTypesSelected = FavoriteQuestionFilter.isAllTypesSelected(availableTypes, selectedTypes)
+
+    fun toggleType(type: QuestionType) {
+        selectedTypeNames = if (type in selectedTypes) {
+            selectedTypeNames.filterNot { it == type.name }
+        } else {
+            selectedTypeNames + type.name
+        }
+    }
 
     if (showScopeDialog) {
         FavoriteScopeDialog(
@@ -150,17 +178,13 @@ fun FavoriteScreen(
 
             GlassCard {
             Text(
-                text = if (selectedBank == null) {
-                    "收藏 ${favorites.size} 题"
-                } else {
-                    "收藏 ${visibleFavorites.size} / ${favorites.size} 题"
-                },
+                text = "收藏 ${visibleFavorites.size} / ${favorites.size} 题",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "收藏数据统一保存，可按全部题库或单个题库查看和练习。",
+                text = "收藏数据统一保存，可按题库范围与题型筛选后查看和练习。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -195,7 +219,7 @@ fun FavoriteScreen(
                         Text(
                             text = selectedBank?.let { bank ->
                                 val groupName = bank.groupName.ifBlank { DEFAULT_BANK_GROUP_NAME }
-                                "$groupName · 收藏 ${visibleFavorites.size} 题"
+                                "$groupName · 收藏 ${scopedFavorites.size} 题"
                             } ?: "当前显示全部题库的 ${favorites.size} 道收藏",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -212,13 +236,47 @@ fun FavoriteScreen(
                 }
             }
             Spacer(Modifier.height(14.dp))
+            Text(
+                text = "题型",
+                style = MaterialTheme.typography.labelLarge,
+                color = ShirohaColors.TextSecondary,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(8.dp))
+            if (availableTypes.isEmpty()) {
+                NoticeCard("当前收藏范围下没有可筛选的题型。")
+            } else {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ActionPillButton(
+                        icon = Icons.Rounded.CheckCircle,
+                        text = "全部题型",
+                        primary = allTypesSelected,
+                        modifier = Modifier.height(42.dp),
+                        onClick = { selectedTypeNames = QuestionType.entries.map { it.name } }
+                    )
+                    availableTypes.forEach { type ->
+                        ActionPillButton(
+                            icon = Icons.Rounded.CheckCircle,
+                            text = "${typeLabel(type)} ${typeCounts[type] ?: 0}",
+                            primary = type in selectedTypes,
+                            modifier = Modifier.height(42.dp),
+                            onClick = { toggleType(type) }
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 ActionPillButton(
                     icon = Icons.Rounded.PlayArrow,
-                    text = if (selectedBank == null) "练习收藏题" else "练习当前 ${visibleFavorites.size} 题",
+                    text = "练习当前 ${visibleFavorites.size} 题",
                     primary = true,
                     enabled = visibleFavorites.isNotEmpty(),
                     modifier = Modifier
@@ -252,7 +310,13 @@ fun FavoriteScreen(
             if (visibleFavorites.isEmpty()) {
                 item {
                     GlassCard {
-                        NoticeCard("当前题库暂无收藏题。可以切换到其他题库或全部题库。")
+                        NoticeCard(
+                            if (scopedFavorites.isEmpty()) {
+                                "当前题库暂无收藏题。可以切换到其他题库或全部题库。"
+                            } else {
+                                "当前题库与题型筛选下没有收藏题。可以调整题型或切换收藏范围。"
+                            }
+                        )
                     }
                 }
             } else {
